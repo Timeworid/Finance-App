@@ -44,6 +44,8 @@ services:
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET doit être défini}
       JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?JWT_REFRESH_SECRET doit être défini}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY doit être défini}
+      # Rotation : ancienne(s) clé(s) maîtresse(s), le temps du ré-enveloppement automatique
+      ENCRYPTION_KEY_PREVIOUS: ${ENCRYPTION_KEY_PREVIOUS:-}
       # Origine publique de l'application (celle affichée dans le navigateur)
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost}
       # Nombre de proxys de confiance : 1 (nginx), 2 en HTTPS (Caddy → nginx)

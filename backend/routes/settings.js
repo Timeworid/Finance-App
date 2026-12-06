@@ -5,15 +5,14 @@ const Settings = require('../models/Settings');
 const { authenticateToken } = require('../middleware/auth');
 const { validate, settingsSchema } = require('../utils/validators');
 const { writeLimiter } = require('../middleware/rateLimiter');
-const { toNumber } = require('../utils/encryption');
 
 /**
  * Sérialise les settings avec des montants DÉCHIFFRÉS
  * (les champs du document contiennent la valeur chiffrée).
  */
 const serializeSettings = (settings) => ({
-  startBalance: toNumber(settings.startBalance),
-  monthlyCapacity: toNumber(settings.monthlyCapacity),
+  startBalance: settings.decrypted('startBalance') ?? 0,
+  monthlyCapacity: settings.decrypted('monthlyCapacity') ?? 0,
   updatedAt: settings.updatedAt,
 });
 

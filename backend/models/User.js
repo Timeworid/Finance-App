@@ -1,6 +1,9 @@
 const mongoose = require('mongoose');
 const bcrypt = require('bcrypt');
 const crypto = require('crypto');
+const encryptedFields = require('../crypto/plugin');
+const { createDataKey } = require('../crypto/userKeys');
+const { blindIndex } = require('../crypto/keys');
 
 /**
  * Hash SHA-256 d'un refresh token : seul le hash est stocké en base,
@@ -56,65 +59,85 @@ const MAX_SESSIONS = 5;
  */
 const ROTATION_GRACE_MS = 30 * 1000;
 
+// Clé de données de l'utilisateur (DEK), enveloppée par la clé maîtresse
+const dataKeySchema = new mongoose.Schema({
+  kid: { type: String, required: true },     // identifiant de la clé maîtresse utilisée
+  wrapped: { type: String, required: true }, // DEK chiffrée (AES-256-GCM)
+}, { _id: false });
+
 const userSchema = new mongoose.Schema({
+  // E-mail CHIFFRÉ (v2). Format validé par Joi avant enregistrement.
   email: {
     type: String,
     required: [true, 'L\'email est requis'],
-    lowercase: true,
-    trim: true,
-    match: [/^\S+@\S+\.\S+$/, 'Format d\'email invalide'],
+  },
+  // Index aveugle HMAC-SHA256 de l'e-mail normalisé : connexion et unicité sans e-mail en clair
+  emailIndex: {
+    type: String,
+    required: true,
+  },
+  dataKey: {
+    type: dataKeySchema,
+    required: true,
   },
   password: {
     type: String,
     required: [true, 'Le mot de passe est requis'],
     minlength: [8, 'Le mot de passe doit contenir au moins 8 caractères'],
   },
-  firstName: {
-    type: String,
-    trim: true,
-    default: '',
-  },
-  lastName: {
-    type: String,
-    trim: true,
-    default: '',
-  },
+  firstName: { type: String, default: '' }, // chiffré
+  lastName: { type: String, default: '' },  // chiffré
   refreshTokens: [refreshTokenSchema],
-  createdAt: {
-    type: Date,
-    default: Date.now,
-  },
 }, {
   timestamps: true,
 });
 
-// Index unique pour performance et contrainte d'unicité
-userSchema.index({ email: 1 }, { unique: true });
+// Index unique partiel : ignore les anciens comptes pas encore migrés (sans index aveugle)
+userSchema.index({ emailIndex: 1 }, { unique: true, partialFilterExpression: { emailIndex: { $type: 'string' } } });
 
-// Hash le mot de passe avant la sauvegarde
-userSchema.pre('save', async function() {
-  if (!this.isModified('password')) {
-    return;
+// Avant validation (les champs requis doivent exister) et avant chiffrement (valeurs en clair)
+userSchema.pre('validate', function prepareUserKeys() {
+  // Nouvelle clé de données pour un nouvel utilisateur (mise en cache)
+  if (!this.dataKey || !this.dataKey.wrapped) {
+    this.dataKey = createDataKey(this._id);
   }
-
-  const salt = await bcrypt.genSalt(12);
-  this.password = await bcrypt.hash(this.password, salt);
+  // Index aveugle recalculé quand l'e-mail (encore en clair) change
+  if (this.isModified('email')) {
+    this.emailIndex = blindIndex(this.email);
+  }
 });
+
+// Hook déclaré AVANT le plugin de chiffrement
+userSchema.pre('save', async function hashPassword() {
+  if (this.isModified('password')) {
+    this.password = await bcrypt.hash(this.password, 12);
+  }
+});
+
+userSchema.plugin(encryptedFields, { collection: 'users' });
 
 // Méthode pour comparer les mots de passe
 userSchema.methods.comparePassword = async function(candidatePassword) {
   return bcrypt.compare(candidatePassword, this.password);
 };
 
-// Ne pas renvoyer le mot de passe dans les réponses JSON et mapper _id vers id
+/** Profil public déchiffré (aucun secret). */
+userSchema.methods.profile = function() {
+  return {
+    id: String(this._id),
+    email: this.decrypted('email'),
+    firstName: this.decrypted('firstName') || '',
+    lastName: this.decrypted('lastName') || '',
+    createdAt: this.createdAt,
+  };
+};
+
+// Réponses JSON : profil déchiffré uniquement (jamais mot de passe, sessions, clé ni index)
 userSchema.set('toJSON', {
   versionKey: false,
-  transform: function(doc, ret) {
-    ret.id = ret._id.toString();
-    delete ret._id;
-    delete ret.password;
-    delete ret.refreshTokens;
-  }
+  transform(doc) {
+    return doc.profile();
+  },
 });
 
 // Ouvre une nouvelle session (famille) ; garde les MAX_SESSIONS plus récentes

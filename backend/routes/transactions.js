@@ -13,7 +13,6 @@ const {
 const { writeLimiter, importLimiter } = require('../middleware/rateLimiter');
 const validateObjectId = require('../middleware/validateObjectId');
 const logger = require('../config/logger');
-const { encrypt, encryptNumber } = require('../utils/encryption');
 
 // Toutes les routes nécessitent l'authentification
 router.use(authenticateToken);
@@ -50,7 +49,7 @@ router.get('/', validate(transactionQuerySchema, 'query'), async (req, res) => {
       // portent sur les résultats réels (et non sur une page déjà tronquée).
       const searchLower = search.toLowerCase();
       const all = await Transaction.find(query)
-        .populate('category', 'name color type')
+        .populate('category', 'name color type userId')
         .sort({ date: -1 });
 
       const matches = all.filter(t => t.getLabel().toLowerCase().includes(searchLower));
@@ -60,7 +59,7 @@ router.get('/', validate(transactionQuerySchema, 'query'), async (req, res) => {
       // Sans recherche : pagination et comptage directement en base (en parallèle)
       [transactions, total] = await Promise.all([
         Transaction.find(query)
-          .populate('category', 'name color type')
+          .populate('category', 'name color type userId')
           .sort({ date: -1 })
           .skip(offset)
           .limit(limit),
@@ -110,7 +109,7 @@ router.post('/', writeLimiter, validate(transactionSchema), async (req, res) => 
     await transaction.save();
 
     // Populate category avant de renvoyer
-    await transaction.populate('category', 'name color type');
+    await transaction.populate('category', 'name color type userId');
 
     res.status(201).json({
       message: 'Transaction créée',
@@ -153,15 +152,15 @@ router.post('/batch', importLimiter, validate(transactionBatchSchema), async (re
     }
 
     // Créer toutes les transactions
-    // insertMany ne déclenche PAS le hook pre('save') : chiffrement explicite ici,
-    // sinon les transactions importées seraient stockées en clair.
-    const docs = transactions.map(t => ({
+    // insertMany ne déclenche PAS le hook pre('save') : chiffrement explicite (v2, avec
+    // la clé de l'utilisateur et l'identifiant de chaque document dans le contexte AAD).
+    const docs = await Promise.all(transactions.map(t => Transaction.encryptForInsert({
       userId: req.user.userId,
       date: new Date(t.date),
-      label: encrypt(t.label),
-      amount: encryptNumber(t.amount),
+      label: t.label,
+      amount: t.amount,
       category: t.category || null,
-    }));
+    })));
 
     const created = await Transaction.insertMany(docs);
 
@@ -216,7 +215,7 @@ router.put('/:id', writeLimiter, validate(transactionUpdateSchema), async (req, 
     await transaction.save();
 
     // Populate category avant de renvoyer
-    await transaction.populate('category', 'name color type');
+    await transaction.populate('category', 'name color type userId');
 
     res.json({
       message: 'Transaction mise à jour',
@@ -265,7 +264,8 @@ router.delete('/:id', writeLimiter, async (req, res) => {
 router.get('/stats', async (req, res) => {
   try {
     // Projection minimale : seul le montant chiffré est nécessaire
-    const transactions = await Transaction.find({ userId: req.user.userId }).select('amount');
+    // Projection minimale : montant chiffré + champs du contexte de déchiffrement
+    const transactions = await Transaction.find({ userId: req.user.userId }).select('amount userId');
 
     // Une seule passe, sur les montants DÉCHIFFRÉS (avant : comparaison de chaînes chiffrées → 0)
     let income = 0;

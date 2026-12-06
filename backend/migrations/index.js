@@ -10,7 +10,7 @@
 const logger = require('../config/logger');
 
 // Ordre d'exécution
-const MIGRATIONS = [require('./reencrypt')];
+const MIGRATIONS = [require('./encryptionV2')];
 
 /**
  * @param {import('mongodb').Db} db

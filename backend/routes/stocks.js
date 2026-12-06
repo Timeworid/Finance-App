@@ -29,10 +29,10 @@ router.get('/', async (req, res) => {
 
     // Filtres typés en chaîne : empêche l'injection d'opérateurs Mongo (?type[$ne]=x)
     if (typeof type === 'string' && VALID_TYPES.has(type)) filter.type = type;
-    if (typeof account === 'string') filter.account = account;
 
-    // `account` est un simple texte (nom du compte) : pas de populate
-    const positions = await StockPosition.find(filter).sort({ createdAt: -1 });
+    let positions = await StockPosition.find(filter).sort({ createdAt: -1 });
+    // Le compte est chiffré : filtrage sur la valeur déchiffrée
+    if (typeof account === 'string') positions = positions.filter(p => p.decrypted('account') === account);
 
     res.json({
       success: true,
@@ -170,17 +170,18 @@ router.get('/portfolio/summary', async (req, res) => {
       summary.byType[position.type] ??= emptyBucket();
       addToBucket(summary.byType[position.type], value, cost, profitLoss);
 
-      // Regroupement par nom de compte (champ texte libre)
-      if (position.account) {
-        summary.byAccount[position.account] ??= { name: position.account, ...emptyBucket() };
-        addToBucket(summary.byAccount[position.account], value, cost, profitLoss);
+      // Regroupement par nom de compte (champ texte libre, chiffré)
+      const account = position.decrypted('account');
+      if (account) {
+        summary.byAccount[account] ??= { name: account, ...emptyBucket() };
+        addToBucket(summary.byAccount[account], value, cost, profitLoss);
       }
 
       summary.positions.push({
-        symbol: position.symbol,
-        name: position.name,
+        symbol: position.decrypted('symbol'),
+        name: position.decrypted('name'),
         type: position.type,
-        quantity: position.quantity,
+        quantity: position.decrypted('quantity') ?? 0,
         value,
         cost,
         profitLoss,
@@ -205,29 +206,31 @@ router.get('/portfolio/summary', async (req, res) => {
 
 /**
  * POST /api/stocks/prices/update
- * Mettre à jour les prix actuels — une seule requête bulkWrite au lieu de N updateMany.
+ * Met à jour les prix actuels : { updates: { "CW8": 512.3, ... } }.
+ * Symboles et prix étant chiffrés, la correspondance se fait sur les valeurs
+ * déchiffrées, puis chaque position modifiée est enregistrée (rechiffrement).
  */
 router.post('/prices/update', writeLimiter, validate(stockPricesSchema), async (req, res) => {
   try {
-    const entries = Object.entries(req.body.updates);
-
-    if (entries.length === 0) {
-      return res.json({ success: true, message: 'Aucun prix à mettre à jour', results: [] });
+    // Index symbole (majuscules) → prix
+    const prices = new Map(Object.entries(req.body.updates).map(([symbol, price]) => [symbol.toUpperCase(), price]));
+    if (prices.size === 0) {
+      return res.json({ success: true, message: 'Aucun prix à mettre à jour', modified: 0 });
     }
 
-    const ops = entries.map(([symbol, price]) => ({
-      updateMany: {
-        filter: { userId: req.user.userId, symbol: symbol.toUpperCase() },
-        update: { $set: { currentPrice: price } },
-      },
-    }));
-
-    const result = await StockPosition.bulkWrite(ops, { ordered: false });
+    const positions = await StockPosition.find({ userId: req.user.userId });
+    const changed = positions.filter((p) => {
+      const price = prices.get((p.decrypted('symbol') || '').toUpperCase());
+      if (price === undefined) return false;
+      p.currentPrice = price;
+      return true;
+    });
+    await Promise.all(changed.map(p => p.save()));
 
     res.json({
       success: true,
       message: 'Prix mis à jour avec succès',
-      modified: result.modifiedCount,
+      modified: changed.length,
     });
   } catch (error) {
     logger.error('Erreur mise à jour prix', { error: error.message });

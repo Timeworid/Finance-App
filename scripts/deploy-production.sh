@@ -103,6 +103,12 @@ elif ! [[ "$ENCRYPTION_KEY" =~ ^[0-9a-fA-F]{64}$ ]]; then
   die "ENCRYPTION_KEY invalide (64 caractères hexadécimaux attendus). Elle n'est jamais modifiée automatiquement : corrigez-la dans $ENV_FILE."
 fi
 
+# Rotation de la clé maîtresse : anciennes clés (facultatives) au même format, jamais générées
+for old_key in $(get_var ENCRYPTION_KEY_PREVIOUS | tr ',' ' '); do
+  [[ "$old_key" =~ ^[0-9a-fA-F]{64}$ ]] || die "ENCRYPTION_KEY_PREVIOUS invalide (clés de 64 caractères hexadécimaux, séparées par des virgules)."
+done
+[ -n "$(get_var ENCRYPTION_KEY_PREVIOUS)" ] && info "Rotation de clé en cours : les clés utilisateurs seront ré-enveloppées au démarrage"
+
 # Mots de passe MongoDB : fixés à la création du volume, donc générés seulement s'il est neuf
 for key in MONGO_ROOT_PASSWORD MONGO_APP_PASSWORD; do
   if [ -z "$(get_var "$key")" ]; then

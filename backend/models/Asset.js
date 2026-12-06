@@ -1,93 +1,43 @@
 const mongoose = require('mongoose');
-const { encryptNumber, isEncrypted, toNumber } = require('../utils/encryption');
+const encryptedFields = require('../crypto/plugin');
 
 /**
- * Modèle pour les biens physiques (voiture, immobilier, électronique, etc.)
+ * Bien physique (voiture, immobilier, électronique…).
+ * Champs chiffrés (v2) : name, description, purchasePrice, currentValue.
  */
 const assetSchema = new mongoose.Schema({
   userId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User',
     required: true,
+    index: true,
   },
-  name: {
-    type: String,
-    required: [true, 'Le nom du bien est requis'],
-    trim: true,
-  },
+  name: { type: String, required: [true, 'Le nom du bien est requis'] }, // chiffré
   category: {
     type: String,
     required: [true, 'La catégorie est requise'],
-    enum: [
-      'vehicule', // Voiture, moto, vélo
-      'immobilier', // Appartement, maison, terrain
-      'electronique', // Ordinateur, téléphone, TV
-      'mobilier', // Meubles, décoration
-      'bijoux', // Bijoux, montres
-      'collection', // Oeuvres d'art, collections
-      'autre',
-    ],
+    enum: ['vehicule', 'immobilier', 'electronique', 'mobilier', 'bijoux', 'collection', 'autre'],
   },
-  purchaseDate: {
-    type: Date,
-    default: null,
-  },
-  purchasePrice: {
-    type: String, // Chiffré
-    default: '0',
-  },
-  currentValue: {
-    type: String, // Chiffré - valeur estimée actuelle
-    required: [true, 'La valeur actuelle est requise'],
-  },
-  description: {
-    type: String,
-    trim: true,
-    default: '',
-  },
-  createdAt: {
-    type: Date,
-    default: Date.now,
-  },
+  purchaseDate: { type: Date, default: null },
+  purchasePrice: { type: String, default: '0' },                                       // chiffré (nombre)
+  currentValue: { type: String, required: [true, 'La valeur actuelle est requise'] },  // chiffré (nombre)
+  description: { type: String, default: '' },                                          // chiffré
 }, {
   timestamps: true,
 });
 
-// Index pour performance
-assetSchema.index({ userId: 1 });
 assetSchema.index({ userId: 1, category: 1 });
 
-// Chiffrement avant sauvegarde
-assetSchema.pre('save', function() {
-  if (this.isModified('purchasePrice')) {
-    const priceStr = String(this.purchasePrice);
-    if (!isEncrypted(priceStr)) {
-      this.purchasePrice = encryptNumber(this.purchasePrice);
-    }
-  }
+assetSchema.plugin(encryptedFields, { collection: 'assets' });
 
-  if (this.isModified('currentValue')) {
-    const valueStr = String(this.currentValue);
-    if (!isEncrypted(valueStr)) {
-      this.currentValue = encryptNumber(this.currentValue);
-    }
-  }
-});
-
-// Mapper _id vers id pour le frontend ET déchiffrer
 assetSchema.set('toJSON', {
   versionKey: false,
-  virtuals: true,
-  transform: function(doc, ret) {
+  transform(doc, ret) {
+    doc.decryptInto(ret);
     ret.id = ret._id.toString();
     delete ret._id;
-
-    // Déchiffrer les montants pour le JSON
-    if (ret.purchasePrice !== null && ret.purchasePrice !== undefined) ret.purchasePrice = toNumber(ret.purchasePrice);
-    if (ret.currentValue !== null && ret.currentValue !== undefined) ret.currentValue = toNumber(ret.currentValue);
-
     return ret;
-  }
+  },
 });
 
 module.exports = mongoose.model('Asset', assetSchema);

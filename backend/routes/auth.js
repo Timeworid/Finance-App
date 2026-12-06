@@ -10,6 +10,8 @@ const Settings = require('../models/Settings');
 const { validate, registerSchema, loginSchema } = require('../utils/validators');
 const { authLimiter } = require('../middleware/rateLimiter');
 const { authenticateToken, JWT_ALGORITHMS } = require('../middleware/auth');
+const { blindIndex } = require('../crypto/keys');
+const { loadFromUserDoc } = require('../crypto/userKeys');
 
 const REFRESH_COOKIE = 'refreshToken';
 const REFRESH_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 jours
@@ -39,11 +41,12 @@ function refreshCookieOptions() {
 }
 
 /**
- * Génère un access token JWT (15 minutes)
+ * Génère un access token JWT (15 minutes).
+ * Contient uniquement l'identifiant : aucune donnée personnelle dans le jeton.
  */
 function generateAccessToken(user) {
   return jwt.sign(
-    { userId: user._id, email: user.email },
+    { userId: user._id },
     process.env.JWT_SECRET,
     { expiresIn: '15m', algorithm: 'HS256' }
   );
@@ -82,14 +85,12 @@ async function startSession(res, user) {
 }
 
 /**
- * Réponse publique d'un utilisateur (aucun champ sensible).
+ * Réponse publique d'un utilisateur : profil déchiffré, sans aucun secret.
  */
-const publicUser = (user) => ({
-  id: user._id,
-  email: user.email,
-  firstName: user.firstName,
-  lastName: user.lastName,
-});
+const publicUser = (user) => {
+  const { id, email, firstName, lastName } = user.profile();
+  return { id, email, firstName, lastName };
+};
 
 /**
  * Catégories par défaut lors de l'inscription
@@ -161,8 +162,8 @@ router.post('/register', authLimiter, validate(registerSchema), async (req, res)
   try {
     const { email, password, firstName, lastName } = req.body;
 
-    // Vérifier si l'email existe déjà
-    const existingUser = await User.exists({ email: email.toLowerCase() });
+    // Unicité via l'index aveugle (l'e-mail est stocké chiffré)
+    const existingUser = await User.exists({ emailIndex: blindIndex(email) });
     if (existingUser) {
       return res.status(400).json({
         error: 'Cet email est déjà utilisé',
@@ -178,9 +179,9 @@ router.post('/register', authLimiter, validate(registerSchema), async (req, res)
     });
     await user.save();
 
-    // Catégories et settings par défaut, en parallèle
+    // Catégories et réglages par défaut, en parallèle (create → hooks de chiffrement)
     await Promise.all([
-      Category.insertMany(defaultCategories(user._id)),
+      Category.create(defaultCategories(user._id)),
       Settings.create({ userId: user._id, startBalance: 0, monthlyCapacity: 1000 }),
     ]);
 
@@ -211,7 +212,9 @@ router.post('/login', authLimiter, validate(loginSchema), async (req, res) => {
   try {
     const { email, password } = req.body;
 
-    const user = await User.findOne({ email: email.toLowerCase() });
+    // Recherche par index aveugle (HMAC de l'e-mail normalisé)
+    const user = await User.findOne({ emailIndex: blindIndex(email) });
+    if (user) loadFromUserDoc(user); // DEK en cache pour déchiffrer le profil
 
     // Comparaison systématique (hash factice si l'utilisateur n'existe pas) : temps constant
     const isMatch = await bcrypt.compare(password, user ? user.password : DUMMY_HASH);
@@ -332,16 +335,17 @@ router.post('/logout', async (req, res) => {
 /**
  * GET /api/auth/me
  * Obtenir les informations de l'utilisateur connecté
- * (le middleware a déjà chargé le document, inutile de refaire une requête)
+ * (profil déchiffré avec la clé de l'utilisateur, chargée par le middleware)
  */
-router.get('/me', authenticateToken, (req, res) => {
-  const user = req.userDoc;
-  res.json({
-    user: {
-      ...publicUser(user),
-      createdAt: user.createdAt,
-    },
-  });
+router.get('/me', authenticateToken, async (req, res) => {
+  try {
+    const user = await User.findById(req.user.userId).select('email firstName lastName createdAt dataKey');
+    if (!user) return res.status(404).json({ error: 'Utilisateur non trouvé' });
+    res.json({ user: user.profile() });
+  } catch (error) {
+    logger.error('Erreur lors de la récupération du profil', { error: error.message });
+    res.status(500).json({ error: 'Erreur lors de la récupération du profil' });
+  }
 });
 
 module.exports = router;

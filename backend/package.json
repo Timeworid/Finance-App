@@ -8,7 +8,7 @@
     "dev": "nodemon server.js",
     "test": "node --test --test-concurrency=1 \"tests/**/*.test.js\"",
     "lint": "eslint .",
-    "migrate:reencrypt": "node scripts/reencrypt-plaintext.js"
+    "crypto:status": "node scripts/encryption-status.js"
   },
   "keywords": [],
   "author": "",

@@ -9,6 +9,19 @@ const { writeLimiter } = require('../middleware/rateLimiter');
 
 // Toutes les routes nécessitent l'authentification
 router.use(authenticateToken);
+
+/**
+ * Indique si l'utilisateur a déjà une catégorie de ce nom (comparaison sur les noms
+ * DÉCHIFFRÉS, insensible à la casse et aux espaces ; les noms sont chiffrés en base).
+ * @param {string} userId
+ * @param {string} name
+ * @param {string} [excludeId] - catégorie à ignorer (mise à jour)
+ */
+async function nameTaken(userId, name, excludeId) {
+  const wanted = name.trim().toLowerCase();
+  const categories = await Category.find({ userId }).select('_id userId name');
+  return categories.some(c => String(c._id) !== String(excludeId) && (c.decrypted('name') || '').trim().toLowerCase() === wanted);
+}
 router.param('id', require('../middleware/validateObjectId'));
 
 /**
@@ -17,8 +30,11 @@ router.param('id', require('../middleware/validateObjectId'));
  */
 router.get('/', async (req, res) => {
   try {
-    const categories = await Category.find({ userId: req.user.userId })
-      .sort({ type: 1, name: 1 });
+    // Tri par type puis par nom DÉCHIFFRÉ (un tri en base porterait sur le texte chiffré)
+    const collator = new Intl.Collator('fr', { sensitivity: 'base' });
+    const categories = (await Category.find({ userId: req.user.userId }))
+      .map(c => c.toJSON())
+      .sort((a, b) => a.type.localeCompare(b.type) || collator.compare(a.name || '', b.name || ''));
 
     res.json({
       categories,
@@ -40,12 +56,7 @@ router.post('/', writeLimiter, validate(categorySchema), async (req, res) => {
     const { name, type, color, budget, keywords } = req.body;
 
     // Vérifier si une catégorie avec ce nom existe déjà
-    const existing = await Category.findOne({
-      userId: req.user.userId,
-      name: name.trim(),
-    });
-
-    if (existing) {
+    if (await nameTaken(req.user.userId, name)) {
       return res.status(400).json({
         error: 'Une catégorie avec ce nom existe déjà',
       });
@@ -93,18 +104,10 @@ router.put('/:id', writeLimiter, validate(categoryUpdateSchema), async (req, res
     }
 
     // Vérifier si le nouveau nom est déjà pris
-    if (req.body.name && req.body.name !== category.name) {
-      const existing = await Category.findOne({
-        userId: req.user.userId,
-        name: req.body.name.trim(),
-        _id: { $ne: req.params.id },
+    if (req.body.name && await nameTaken(req.user.userId, req.body.name, req.params.id)) {
+      return res.status(400).json({
+        error: 'Une catégorie avec ce nom existe déjà',
       });
-
-      if (existing) {
-        return res.status(400).json({
-          error: 'Une catégorie avec ce nom existe déjà',
-        });
-      }
     }
 
     // Mettre à jour les champs

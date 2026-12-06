@@ -297,7 +297,7 @@ const recurringUpdateSchema = Joi.object(recurringFields).min(1);
 
 // Champs d'une position boursière (liste blanche)
 const stockFields = {
-  symbol: Joi.string().trim().min(1).max(20),
+  symbol: Joi.string().trim().uppercase().min(1).max(20), // normalisé avant chiffrement
   name: Joi.string().trim().min(1).max(100),
   type: Joi.string().valid('ETF', 'ACTION', 'CRYPTO'),
   quantity: Joi.number().min(0).max(1e12),

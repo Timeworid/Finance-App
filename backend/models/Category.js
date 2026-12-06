@@ -1,5 +1,10 @@
 const mongoose = require('mongoose');
+const encryptedFields = require('../crypto/plugin');
 
+/**
+ * Catégorie de transactions. Champs chiffrés (v2) : name, budget, keywords.
+ * L'unicité du nom par utilisateur est vérifiée dans les routes (sur noms déchiffrés).
+ */
 const categorySchema = new mongoose.Schema({
   userId: {
     type: mongoose.Schema.Types.ObjectId,
@@ -7,13 +12,7 @@ const categorySchema = new mongoose.Schema({
     required: true,
     index: true,
   },
-  name: {
-    type: String,
-    required: [true, 'Le nom est requis'],
-    trim: true,
-    minlength: [1, 'Le nom doit contenir au moins 1 caractère'],
-    maxlength: [50, 'Le nom ne peut pas dépasser 50 caractères'],
-  },
+  name: { type: String, required: [true, 'Le nom est requis'] }, // chiffré
   type: {
     type: String,
     required: [true, 'Le type est requis'],
@@ -27,43 +26,31 @@ const categorySchema = new mongoose.Schema({
     match: [/^#[0-9A-F]{6}$/i, 'Format de couleur invalide (utilisez #RRGGBB)'],
     default: '#60a5fa',
   },
-  budget: {
-    type: Number,
-    default: 0,
-    min: [0, 'Le budget ne peut pas être négatif'],
-  },
-  keywords: {
-    type: [String],
-    default: [],
-  },
-  createdAt: {
-    type: Date,
-    default: Date.now,
-  },
+  budget: { type: String, default: '0' },                         // chiffré (nombre)
+  keywords: { type: mongoose.Schema.Types.Mixed, default: () => [] }, // chiffré (JSON)
 }, {
   timestamps: true,
 });
 
-// Index composé pour performance
-categorySchema.index({ userId: 1, name: 1 });
 categorySchema.index({ userId: 1, type: 1 });
 
-// Nettoyer les mots-clés (trim, lowercase)
-categorySchema.pre('save', function() {
-  if (this.isModified('keywords') && Array.isArray(this.keywords)) {
-    this.keywords = this.keywords
-      .map(k => String(k).trim().toLowerCase())
-      .filter(k => k.length > 0);
+// Normalisation des mots-clés AVANT chiffrement (hook déclaré avant le plugin)
+categorySchema.pre('save', function normalizeKeywords() {
+  if ((this.isNew || this.isModified('keywords')) && Array.isArray(this.keywords)) {
+    this.keywords = [...new Set(this.keywords.map(k => String(k).trim().toLowerCase()).filter(Boolean))];
   }
 });
 
-// Mapper _id vers id pour le frontend
+categorySchema.plugin(encryptedFields, { collection: 'categories' });
+
 categorySchema.set('toJSON', {
   versionKey: false,
-  transform: function(doc, ret) {
+  transform(doc, ret) {
+    doc.decryptInto(ret);
     ret.id = ret._id.toString();
     delete ret._id;
-  }
+    return ret;
+  },
 });
 
 module.exports = mongoose.model('Category', categorySchema);

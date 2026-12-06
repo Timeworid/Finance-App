@@ -1,5 +1,24 @@
 # Changelog
 
+## [2026-12-06] - Refonte du chiffrement (v2)
+
+### Sécurité
+- 🔐 **Clé par utilisateur** (DEK, AES-256) enveloppée par la clé maîtresse (sous-clés dérivées par HKDF-SHA256) : isolation entre comptes, rotation et effacement d'un compte possibles.
+- 🔐 **Liaison au contexte** : les données associées AES-GCM (collection, champ, utilisateur, document) rendent toute valeur recopiée ou réattribuée en base indéchiffrable.
+- 🔐 **Lecture stricte** : une valeur hors v2, altérée ou déplacée est rejetée (`null`) et journalisée (« Intégrité »). Avant, une valeur en clair injectée en base était acceptée.
+- 🔐 **Nouveaux champs chiffrés** : e-mail (avec index aveugle HMAC pour la connexion), prénom, nom, noms et budgets de catégories, mots-clés, noms d'enveloppes, rendement, noms et descriptions de biens, noms et notes des charges récurrentes, symbole, compte, quantité et prix des positions boursières.
+- 🔐 **Rotation de la clé maîtresse** (`ENCRYPTION_KEY_PREVIOUS`) : ré-enveloppement automatique au démarrage, sans rechiffrer les données.
+- 🔐 Plus aucune donnée personnelle dans les jetons d'accès (l'e-mail en a été retiré).
+
+### Modifié
+- Migration automatique `encryption-v2` : texte en clair et ancien format v1 convertis en v2, ancien index sur l'e-mail en clair supprimé.
+- Une seule carte des champs chiffrés (`backend/crypto/fieldMap.js`) et un plugin Mongoose commun à tous les modèles.
+- Catégories triées par nom déchiffré, dans l'ordre alphabétique français (« Épargne » classée avec les E).
+- `npm run crypto:status` remplace `migrate:reencrypt` (diagnostic en lecture seule).
+
+### Tests
+- 53 tests backend (contre 35), dont : couverture de tous les champs de toutes les collections, échange de chiffrés entre documents, injection de valeurs en clair, réattribution à un autre utilisateur, migration depuis une base historique, rotation de clé (avec et sans l'ancienne clé).
+
 ## [2026-12-06] - Sauvegardes et HTTPS automatiques, mises à jour
 
 ### Ajouté

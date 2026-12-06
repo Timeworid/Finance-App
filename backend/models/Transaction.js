@@ -1,6 +1,9 @@
 const mongoose = require('mongoose');
-const { encrypt, decryptIfNeeded, encryptNumber, isEncrypted, toNumber } = require('../utils/encryption');
+const encryptedFields = require('../crypto/plugin');
 
+/**
+ * Transaction bancaire. Champs chiffrés (v2) : label, amount (voir crypto/fieldMap.js).
+ */
 const transactionSchema = new mongoose.Schema({
   userId: {
     type: mongoose.Schema.Types.ObjectId,
@@ -13,91 +16,43 @@ const transactionSchema = new mongoose.Schema({
     required: [true, 'La date est requise'],
     index: true,
   },
-  label: {
-    type: String,
-    required: [true, 'Le libellé est requis'],
-    // Stocké chiffré
-  },
-  amount: {
-    type: String, // Stocké chiffré (sera un nombre une fois déchiffré)
-    required: [true, 'Le montant est requis'],
-  },
+  label: { type: String, required: [true, 'Le libellé est requis'] },   // chiffré
+  amount: { type: String, required: [true, 'Le montant est requis'] },  // chiffré (nombre)
   category: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Category',
     default: null,
   },
-  createdAt: {
-    type: Date,
-    default: Date.now,
-  },
 }, {
   timestamps: true,
 });
 
-// Index composé pour performance
+// Index composés pour les requêtes par utilisateur
 transactionSchema.index({ userId: 1, date: -1 });
 transactionSchema.index({ userId: 1, category: 1 });
 
-// Chiffrement avant sauvegarde
-transactionSchema.pre('save', function() {
-  // Chiffrer le label s'il n'est pas déjà chiffré
-  if (this.isModified('label') && this.label && !isEncrypted(this.label)) {
-    this.label = encrypt(this.label);
-  }
+transactionSchema.plugin(encryptedFields, { collection: 'transactions' });
 
-  // Chiffrer le montant s'il n'est pas déjà chiffré
-  if (this.isModified('amount')) {
-    const amountStr = String(this.amount);
-    if (!isEncrypted(amountStr)) {
-      this.amount = encryptNumber(this.amount);
-    }
-  }
-});
-
-/**
- * Montant déchiffré (nombre) — à utiliser pour tout calcul côté serveur,
- * car `this.amount` contient la valeur chiffrée.
- * @returns {number}
- */
+/** Montant déchiffré (nombre) pour les calculs côté serveur. */
 transactionSchema.methods.getAmount = function() {
-  return toNumber(this.amount);
+  return this.decrypted('amount') ?? 0;
 };
 
-/**
- * Libellé déchiffré — à utiliser pour la recherche côté serveur.
- * @returns {string}
- */
+/** Libellé déchiffré pour la recherche côté serveur. */
 transactionSchema.methods.getLabel = function() {
-  return decryptIfNeeded(this.label) || '';
+  return this.decrypted('label') || '';
 };
 
-// Virtual pour obtenir la date au format ISO (pour le frontend)
-transactionSchema.virtual('dateISO').get(function() {
-  return this.date ? this.date.toISOString().slice(0, 10) : null;
-});
-
-// Inclure les virtuals dans les conversions JSON, mapper _id vers id ET déchiffrer
 transactionSchema.set('toJSON', {
-  virtuals: true,
+  virtuals: false,
   versionKey: false,
-  transform: function(doc, ret) {
+  transform(doc, ret) {
+    doc.decryptInto(ret);
     ret.id = ret._id.toString();
     delete ret._id;
-
-    // Déchiffrer label et amount pour le JSON
-    // decryptIfNeeded/toNumber tolèrent les données historiques restées en clair
-    ret.label = decryptIfNeeded(ret.label);
-    ret.amount = toNumber(ret.amount);
-
-    // Convertir la date au format YYYY-MM-DD pour le frontend
-    if (ret.date) {
-      ret.date = new Date(ret.date).toISOString().slice(0, 10);
-    }
-
+    if (ret.date) ret.date = new Date(ret.date).toISOString().slice(0, 10); // YYYY-MM-DD
     return ret;
-  }
+  },
 });
-transactionSchema.set('toObject', { virtuals: true });
 
 module.exports = mongoose.model('Transaction', transactionSchema);

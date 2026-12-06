@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const logger = require('./logger');
 const { runMigrations } = require('../migrations');
+const { rotateKeysIfNeeded } = require('../migrations/rotateKeys');
 
 /**
  * Supprime l'ancien index TTL `refreshTokens.createdAt_1` s'il existe.
@@ -35,6 +36,8 @@ const connectDB = async (uri = process.env.MONGODB_URI) => {
     await dropLegacyUserTtlIndex();
     // Migrations de données automatiques (une seule exécution chacune, voir migrations/)
     await runMigrations(mongoose.connection.db);
+    // Rotation de la clé maîtresse si ENCRYPTION_KEY a changé (ENCRYPTION_KEY_PREVIOUS fournie)
+    await rotateKeysIfNeeded(mongoose.connection.db);
   } catch (error) {
     logger.error('Erreur au démarrage (connexion MongoDB ou migration)', { error: error.message });
     process.exit(1);

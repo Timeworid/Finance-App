@@ -148,7 +148,7 @@ router.get('/summary/all', async (req, res) => {
         summary.revenues.monthly += monthly;
         summary.revenues.yearly += yearly;
         summary.revenues.items.push({
-          name: item.name,
+          name: item.decrypted('name'),
           category: item.category,
           monthly,
           yearly,
@@ -157,7 +157,7 @@ router.get('/summary/all', async (req, res) => {
         summary.charges.monthly += monthly;
         summary.charges.yearly += yearly;
         summary.charges.items.push({
-          name: item.name,
+          name: item.decrypted('name'),
           category: item.category,
           monthly,
           yearly,

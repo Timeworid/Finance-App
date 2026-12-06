@@ -1,140 +1,58 @@
 const mongoose = require('mongoose');
-const { encryptNumber, decryptNumber, isEncrypted, toNumber } = require('../utils/encryption');
+const encryptedFields = require('../crypto/plugin');
 
 /**
- * Modèle pour les positions boursières (Actions, ETF)
+ * Position boursière (actions, ETF, crypto).
+ * Champs chiffrés (v2) : symbol, name, account, sector, region, notes, quantity,
+ * averageBuyPrice, currentPrice, dividendYield. Le symbole est normalisé en
+ * majuscules par la validation (Joi) AVANT chiffrement.
  */
 const stockPositionSchema = new mongoose.Schema({
   userId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User',
     required: true,
+    index: true,
   },
-  symbol: {
-    type: String,
-    required: [true, 'Le symbole ticker est requis'],
-    trim: true,
-    uppercase: true,
-  },
-  name: {
-    type: String,
-    required: [true, 'Le nom est requis'],
-    trim: true,
-  },
-  type: {
-    type: String,
-    required: true,
-    enum: ['ETF', 'ACTION', 'CRYPTO'],
-  },
-  quantity: {
-    type: Number,
-    required: [true, 'La quantité est requise'],
-    min: 0,
-  },
-  averageBuyPrice: {
-    type: String, // Chiffré - Prix moyen achat
-    required: [true, 'Le prix moyen achat est requis'],
-  },
-  currentPrice: {
-    type: Number, // Prix actuel (mis à jour via API)
-    default: 0,
-  },
-  currency: {
-    type: String,
-    default: 'EUR',
-    enum: ['EUR', 'USD', 'GBP'],
-  },
-  account: {
-    type: String, // Nom du compte (PEA, Compte titres, etc.)
-    trim: true,
-    default: '',
-  },
-  sector: {
-    type: String,
-    trim: true,
-    default: '',
-  },
-  region: {
-    type: String,
-    trim: true,
-    default: '',
-  },
-  purchaseDate: {
-    type: Date,
-    default: Date.now,
-  },
-  dividendYield: {
-    type: Number, // Rendement dividende annuel (%)
-    default: 0,
-    min: 0,
-    max: 100,
-  },
-  notes: {
-    type: String,
-    trim: true,
-    default: '',
-  },
-  createdAt: {
-    type: Date,
-    default: Date.now,
-  },
+  symbol: { type: String, required: [true, 'Le symbole ticker est requis'] },        // chiffré
+  name: { type: String, required: [true, 'Le nom est requis'] },                     // chiffré
+  type: { type: String, required: true, enum: ['ETF', 'ACTION', 'CRYPTO'] },
+  quantity: { type: String, required: [true, 'La quantité est requise'] },           // chiffré (nombre)
+  averageBuyPrice: { type: String, required: [true, 'Le prix moyen achat est requis'] }, // chiffré (nombre)
+  currentPrice: { type: String, default: '0' },                                      // chiffré (nombre)
+  currency: { type: String, default: 'EUR', enum: ['EUR', 'USD', 'GBP'] },
+  account: { type: String, default: '' },        // chiffré
+  sector: { type: String, default: '' },         // chiffré
+  region: { type: String, default: '' },         // chiffré
+  purchaseDate: { type: Date, default: Date.now },
+  dividendYield: { type: String, default: '0' }, // chiffré (nombre)
+  notes: { type: String, default: '' },          // chiffré
 }, {
   timestamps: true,
 });
 
-// Index pour performance
-stockPositionSchema.index({ userId: 1 });
-stockPositionSchema.index({ userId: 1, symbol: 1 });
 stockPositionSchema.index({ userId: 1, type: 1 });
 
-// Chiffrement avant sauvegarde
-stockPositionSchema.pre('save', function() {
-  if (this.isModified('averageBuyPrice')) {
-    const priceStr = String(this.averageBuyPrice);
-    if (!isEncrypted(priceStr)) {
-      this.averageBuyPrice = encryptNumber(this.averageBuyPrice);
-    }
-  }
-});
+stockPositionSchema.plugin(encryptedFields, { collection: 'stockpositions' });
 
-// Méthodes utilitaires
+/** Valeur actuelle de la position. */
 stockPositionSchema.methods.getTotalValue = function() {
-  return this.quantity * this.currentPrice;
+  return (this.decrypted('quantity') ?? 0) * (this.decrypted('currentPrice') ?? 0);
 };
 
+/** Coût d'acquisition de la position. */
 stockPositionSchema.methods.getTotalCost = function() {
-  // Déchiffrer le prix si nécessaire
-  let avgPriceValue = this.averageBuyPrice;
-  if (isEncrypted(avgPriceValue)) {
-    avgPriceValue = decryptNumber(avgPriceValue);
-  }
-  const avgPrice = parseFloat(avgPriceValue) || 0;
-  return this.quantity * avgPrice;
+  return (this.decrypted('quantity') ?? 0) * (this.decrypted('averageBuyPrice') ?? 0);
 };
 
-stockPositionSchema.methods.getProfitLoss = function() {
-  return this.getTotalValue() - this.getTotalCost();
-};
-
-stockPositionSchema.methods.getProfitLossPercentage = function() {
-  const cost = this.getTotalCost();
-  if (cost === 0) return 0;
-  return ((this.getProfitLoss() / cost) * 100).toFixed(2);
-};
-
-// Mapper _id vers id pour le frontend ET déchiffrer
 stockPositionSchema.set('toJSON', {
   versionKey: false,
-  virtuals: true,
-  transform: function(doc, ret) {
+  transform(doc, ret) {
+    doc.decryptInto(ret);
     ret.id = ret._id.toString();
     delete ret._id;
-
-    // Déchiffrer averageBuyPrice pour le JSON
-    if (ret.averageBuyPrice !== null && ret.averageBuyPrice !== undefined) ret.averageBuyPrice = toNumber(ret.averageBuyPrice);
-
     return ret;
-  }
+  },
 });
 
 module.exports = mongoose.model('StockPosition', stockPositionSchema);

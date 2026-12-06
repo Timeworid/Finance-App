@@ -70,12 +70,12 @@ Le domaine est mémorisé dans `.env.docker` : les déploiements suivants n'ont 
 Relancez simplement `./scripts/deploy-production.sh` : tout est automatique.
 
 - **Sauvegarde** : faite avant la mise à jour.
-- **Données historiques en clair** (anciens imports CSV, modifications de charges récurrentes ou de bourse, libellés contenant `:`) : chiffrées par la migration `reencrypt-plaintext-v1` au premier démarrage.
+- **Chiffrement v2** (clé par utilisateur, e-mails chiffrés, liaison au contexte) : la migration `encryption-v2` convertit toutes les données au premier démarrage, y compris les valeurs historiques en clair. Voir [CHIFFREMENT.md](CHIFFREMENT.md).
 - **Index TTL dangereux** (`refreshTokens.createdAt_1`, qui supprimait des comptes) : supprimé au démarrage.
 - **Secrets JWT faibles** : régénérés. `ENCRYPTION_KEY` est conservée.
 - **Sessions** : chaque utilisateur se reconnecte une fois, rien à faire.
 
-Pour diagnostiquer manuellement : `docker compose exec backend node scripts/reencrypt-plaintext.js --dry-run`.
+Pour vérifier : `docker compose exec backend node scripts/encryption-status.js`. Rotation de la clé maîtresse : [CHIFFREMENT.md](CHIFFREMENT.md#rotation-de-la-clé-maîtresse).
 
 ## 4. Sauvegardes (automatiques)
 

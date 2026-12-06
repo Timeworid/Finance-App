@@ -46,7 +46,7 @@ Seul nginx est exposé (port `HTTP_PORT`, 80 par défaut). MongoDB et l'API rest
 | `cd frontend && npm test` | Tests frontend (Vitest) ; `npm run test:watch` en continu |
 | `cd backend && npm run lint` / `cd frontend && npm run lint` | ESLint |
 | `cd frontend && npm run build` | Build de production dans `frontend/dist` |
-| `cd backend && npm run migrate:reencrypt -- --dry-run` | Diagnostic : données restées en clair (la migration s'exécute déjà automatiquement au démarrage) |
+| `cd backend && npm run crypto:status` | Diagnostic du chiffrement (lecture seule) : tout champ sensible doit être au format v2 |
 | `./scripts/backup-mongodb.sh` / `./scripts/restore-mongodb.sh <fichier>` | Sauvegarde immédiate / restauration (les sauvegardes quotidiennes sont automatiques) |
 | `./scripts/health-check.sh` | État des services |
 
@@ -95,7 +95,12 @@ Toutes les routes sauf `/api/auth/*` exigent `Authorization: Bearer <accessToken
 
 ## Sécurité : points clés
 
-- Les montants, libellés et valeurs sont chiffrés en AES-256-GCM. **Conservez `ENCRYPTION_KEY`** : sans elle, les données sont perdues.
+- **Chiffrement par utilisateur** ([docs/CHIFFREMENT.md](docs/CHIFFREMENT.md)) :
+  - chaque compte a sa propre clé AES-256, protégée par la clé maîtresse `ENCRYPTION_KEY` ;
+  - montants, libellés, noms, e-mails et notes sont chiffrés en AES-256-GCM, liés à leur contexte (utilisateur, document, champ) : une valeur déplacée ou altérée en base est rejetée ;
+  - rotation de la clé maîtresse sans rechiffrer les données ;
+  - algorithmes symétriques résistants au quantique, HTTPS avec échange de clés post-quantique hybride (X25519MLKEM768).
+  **Conservez `ENCRYPTION_KEY`** : sans elle, les données sont perdues.
 - L'access token (15 min) reste en mémoire : il n'est jamais écrit dans `localStorage`. Le refresh token vit dans un cookie httpOnly et est stocké haché (SHA-256) en base. Il change à chaque renouvellement (rotation par famille, atomique). La réutilisation d'un ancien token révoque la session ; deux onglets simultanés sont tolérés 30 s.
 - Les entrées sont validées par Joi en liste blanche : `userId` et les champs inconnus sont ignorés.
 

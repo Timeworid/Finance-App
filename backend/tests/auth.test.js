@@ -114,3 +114,25 @@ test('aucun index TTL sur la collection users (il supprimait les comptes)', asyn
   const indexes = await raw('users').indexes();
   assert.equal(indexes.some(i => i.expireAfterSeconds !== undefined), false);
 });
+
+test('e-mail : connexion insensible à la casse via l\'index aveugle, doublons refusés', async () => {
+  await registerUser(app, 'Alice@Exemple.FR');
+  await request(app).post('/api/auth/login').send({ email: 'alice@exemple.fr', password: 'Password123' }).expect(200);
+  await request(app).post('/api/auth/register').send({ email: 'ALICE@exemple.fr', password: 'Password123' }).expect(400);
+  const doc = await raw('users').findOne({});
+  assert.match(doc.emailIndex, /^[0-9a-f]{64}$/);
+  assert.ok(!JSON.stringify(doc).toLowerCase().includes('alice'));
+});
+
+test('le jeton d\'accès ne contient aucune donnée personnelle', async () => {
+  const { token } = await registerUser(app, 'perso@test.fr');
+  const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+  assert.deepEqual(Object.keys(payload).sort(), ['exp', 'iat', 'userId']);
+});
+
+test('profil (/me) déchiffré', async () => {
+  const { token } = await registerUser(app, 'profil@test.fr');
+  const res = await request(app).get('/api/auth/me').set('Authorization', `Bearer ${token}`).expect(200);
+  assert.equal(res.body.user.email, 'profil@test.fr');
+  assert.equal(res.body.user.firstName, 'Test');
+});

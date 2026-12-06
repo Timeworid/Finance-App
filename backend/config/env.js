@@ -1,4 +1,4 @@
-const { assertEncryptionKey } = require('../utils/encryption');
+const { assertKeys } = require('../crypto/keys');
 
 /**
  * Secrets considérés comme non sûrs (valeurs d'exemple de la documentation).
@@ -34,7 +34,7 @@ function validateEnv() {
   }
 
   try {
-    assertEncryptionKey();
+    assertKeys(); // ENCRYPTION_KEY et, en cas de rotation, ENCRYPTION_KEY_PREVIOUS
   } catch (e) {
     errors.push(e.message);
   }
