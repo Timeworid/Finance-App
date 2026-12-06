@@ -112,6 +112,8 @@ if command -v docker &> /dev/null; then
         check_docker_container "financepilot-backend"
         check_docker_container "financepilot-frontend"
         check_docker_container "financepilot-mongodb"
+        check_docker_container "financepilot-backup"   # sain = sauvegarde réussie depuis moins de 26 h
+        if docker ps --format "{{.Names}}" | grep -qx financepilot-caddy; then check_docker_container "financepilot-caddy"; fi
     else
         echo "⚠️  Docker Compose non utilisé ou services non démarrés"
     fi

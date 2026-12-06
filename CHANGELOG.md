@@ -1,5 +1,30 @@
 # Changelog
 
+## [2026-12-06] - Sauvegardes et HTTPS automatiques, mises à jour
+
+### Ajouté
+- 💾 **Sauvegardes quotidiennes automatiques** (service `backup`) :
+  - heure et rétention configurables (`BACKUP_TIME`, `BACKUP_RETENTION_DAYS`) ;
+  - rattrapage au démarrage si la dernière a plus de 24 h ;
+  - nouvelles tentatives en cas d'échec ;
+  - écriture atomique, permissions 600, healthcheck « dernière sauvegarde < 26 h ».
+  Une seule implémentation (`scripts/mongo-backup.sh`) sert pour la sauvegarde quotidienne, avant déploiement et manuelle.
+- 🔒 **HTTPS automatique** avec `DOMAIN=… ./scripts/deploy-production.sh` :
+  - Caddy obtient et renouvelle le certificat Let's Encrypt, redirige HTTP → HTTPS, ajoute HSTS et sert HTTP/3 ;
+  - nginx n'écoute plus qu'en local ;
+  - `FRONTEND_URL` et `TRUST_PROXY` sont réglés automatiquement ; le retour au mode HTTP est géré.
+- `restore-mongodb.sh` accepte le nouveau format (`.archive.gz`) et l'ancien (`.tar.gz`), avec option `--yes`.
+
+### Mis à jour
+- Node.js **26** (LTS active) dans les images Docker ; la CI teste Node 22 et 26.
+- nginx **1.30** (branche stable), Caddy 2.11.
+- Actions GitHub : `checkout@v7`, `setup-node@v7`, `cache@v6`.
+- Dépendances npm à jour (dont `dotenv` 18) ; `npm audit` : 0 vulnérabilité.
+
+### Non mis à jour (volontairement)
+- `tailwindcss` 3 → 4 : migration majeure (changements de styles par défaut), à faire séparément avec vérification visuelle.
+- MongoDB 8 → 9 : une montée majeure exige une procédure de mise à niveau des données (featureCompatibilityVersion). L'image `mongo:8` reçoit déjà les versions 8.x.
+
 ## [2026-11-26] - Déploiement entièrement automatique
 
 ### Ajouté
