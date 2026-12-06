@@ -1,81 +1,63 @@
-#!/bin/bash
-# Script de restauration MongoDB pour FinancePilot
-# Usage: ./scripts/restore-mongodb.sh <backup-file.tar.gz>
-
-set -e
+#!/usr/bin/env bash
+# Restauration de la base FinancePilot depuis une sauvegarde.
+# Usage : ./scripts/restore-mongodb.sh <fichier> [--yes]
+#   <fichier> : backups/financepilot-*.archive.gz (format actuel)
+#               ou backups/financepilot-*.tar.gz  (ancien format)
+#   --yes     : sans confirmation interactive
+#
+# ⚠️ Écrase la base actuelle. Une sauvegarde de sécurité est faite juste avant.
+# Les données restaurées restent chiffrées avec ENCRYPTION_KEY : la clé de
+# .env.docker doit être celle en vigueur lors de la sauvegarde.
+set -euo pipefail
 
 DB_NAME="financepilot"
+CONTAINER="financepilot-mongodb"
+FILE="${1:-}"
+ASSUME_YES=false
+[ "${2:-}" = "--yes" ] && ASSUME_YES=true
 
-if [ $# -eq 0 ]; then
-    echo "❌ Erreur: Fichier de backup requis"
-    echo "Usage: $0 <backup-file.tar.gz>"
-    echo ""
-    echo "Backups disponibles:"
-    ls -lh backups/$DB_NAME-*.tar.gz 2>/dev/null || echo "Aucun backup trouvé"
-    exit 1
+if [ -z "$FILE" ]; then
+  echo "Usage : $0 <fichier de sauvegarde> [--yes]"
+  echo "Sauvegardes disponibles :"
+  ls -lht backups/$DB_NAME-*.archive.gz backups/$DB_NAME-*.tar.gz 2>/dev/null | head -10 || echo "  (aucune)"
+  exit 1
+fi
+[ -f "$FILE" ] || { echo "❌ Fichier introuvable : $FILE" >&2; exit 1; }
+docker ps --format '{{.Names}}' | grep -qx "$CONTAINER" || { echo "❌ Le conteneur $CONTAINER n'est pas démarré" >&2; exit 1; }
+
+if ! $ASSUME_YES; then
+  echo "⚠️  La base « $DB_NAME » va être ÉCRASÉE par : $FILE"
+  read -r -p "Tapez « yes » pour continuer : " answer
+  [ "$answer" = "yes" ] || { echo "Restauration annulée"; exit 0; }
 fi
 
-BACKUP_FILE="$1"
-
-if [ ! -f "$BACKUP_FILE" ]; then
-    echo "❌ Erreur: Fichier $BACKUP_FILE introuvable"
-    exit 1
-fi
-
-echo "⚠️  ATTENTION: Cette opération va ÉCRASER la base de données actuelle!"
-echo "Base de données: $DB_NAME"
-echo "Backup: $BACKUP_FILE"
-echo ""
-echo "Voulez-vous continuer? (yes/NO)"
-read -r response
-
-if [[ ! "$response" == "yes" ]]; then
-    echo "❌ Restauration annulée"
-    exit 0
-fi
-
-# Créer un backup de sécurité avant restauration
-echo "📦 Création d'un backup de sécurité..."
+echo "📦 Sauvegarde de sécurité de l'état actuel…"
 ./scripts/backup-mongodb.sh
 
-# Extraire le backup
-TEMP_DIR=$(mktemp -d)
-echo "📂 Extraction du backup dans $TEMP_DIR"
-tar -xzf "$BACKUP_FILE" -C "$TEMP_DIR"
+# Exécute mongorestore dans le conteneur MongoDB, authentifié avec le compte root
+# (identifiants lus dans l'environnement du conteneur, jamais affichés sur l'hôte)
+mongorestore_in_container() {
+  docker exec -i "$CONTAINER" sh -c 'exec mongorestore -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --quiet "$@"' _ "$@"
+}
 
-# Vérifier si MongoDB tourne dans Docker
-if docker ps | grep -q financepilot-mongodb; then
-    echo "🐳 Restauration depuis Docker container"
+case "$FILE" in
+  *.archive.gz)
+    mongorestore_in_container --archive --gzip --drop --nsInclude "$DB_NAME.*" < "$FILE"
+    ;;
+  *.tar.gz)
+    # Ancien format : répertoire mongodump compressé
+    TEMP_DIR="$(mktemp -d)"
+    trap 'rm -r "$TEMP_DIR"' EXIT
+    tar -xzf "$FILE" -C "$TEMP_DIR"
+    DUMP_DIR="$(find "$TEMP_DIR" -mindepth 1 -maxdepth 1 -type d | head -n1)"
+    docker cp "$DUMP_DIR" "$CONTAINER:/tmp/restore"
+    mongorestore_in_container --db "$DB_NAME" --drop --gzip /tmp/restore
+    docker exec "$CONTAINER" rm -r /tmp/restore
+    ;;
+  *)
+    echo "❌ Format non reconnu (attendu : .archive.gz ou .tar.gz)" >&2
+    exit 1
+    ;;
+esac
 
-    # Copier le backup dans le container
-    docker cp "$TEMP_DIR/$(basename $BACKUP_FILE .tar.gz)" financepilot-mongodb:/tmp/restore
-
-    # Restaurer
-    docker exec financepilot-mongodb sh -c 'exec mongorestore -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin "$@"' _ \
-        --db "$DB_NAME" \
-        --drop \
-        --gzip \
-        /tmp/restore
-
-    # Nettoyer
-    docker exec financepilot-mongodb rm -rf /tmp/restore
-else
-    echo "💻 Restauration depuis installation locale"
-    mongorestore \
-        --db "$DB_NAME" \
-        --drop \
-        --gzip \
-        "$TEMP_DIR/$(basename $BACKUP_FILE .tar.gz)"
-fi
-
-# Nettoyer
-rm -rf "$TEMP_DIR"
-
-echo "✅ Restauration terminée avec succès"
-echo ""
-echo "🔍 Vérification:"
-if docker ps | grep -q financepilot-mongodb; then
-    docker exec financepilot-mongodb sh -c 'exec mongosh -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin "$@"' _ --quiet --eval "printjson(db.getSiblingDB('$DB_NAME').stats())"
-else
-    mongosh "$DB_NAME" --eval "db.stats()" --quiet
-fi
+echo "✅ Restauration terminée depuis $FILE"
