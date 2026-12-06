@@ -122,6 +122,7 @@ if ! is_strong_secret "$JWT_SECRET" || ! is_strong_secret "$JWT_REFRESH_SECRET" 
 fi
 
 # Domaine : surcharge possible au lancement (DOMAIN=finance.exemple.fr ./scripts/deploy-production.sh)
+PREVIOUS_DOMAIN="$(get_var DOMAIN)"
 [ -n "${DOMAIN+x}" ] && set_var DOMAIN "$DOMAIN"
 DOMAIN="$(get_var DOMAIN)"
 [ -z "$DOMAIN" ] || [[ "$DOMAIN" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || die "DOMAIN invalide : « $DOMAIN » (nom de domaine seul, sans https:// ni chemin)"
@@ -137,12 +138,15 @@ if [ -n "$DOMAIN" ]; then
   ok "HTTPS automatique activé pour $DOMAIN (Caddy + Let's Encrypt)"
 else
   # HTTP simple (local, ou TLS géré par une infrastructure externe)
+  # Retour depuis le mode HTTPS : le port 8080 réglé automatiquement redevient 80
+  [ -n "$PREVIOUS_DOMAIN" ] && [ "$(get_var HTTP_PORT)" = "8080" ] && set_var HTTP_PORT "80"
   set_var HTTP_BIND "0.0.0.0"
   set_var TRUST_PROXY "1"
   # URL publique : surcharge possible au lancement (FRONTEND_URL=… ./scripts/deploy-production.sh)
   if [ -n "${FRONTEND_URL:-}" ]; then
     set_var FRONTEND_URL "$FRONTEND_URL"
-  elif [ -z "$(get_var FRONTEND_URL)" ]; then
+  elif [ -z "$(get_var FRONTEND_URL)" ] || { [ -n "$PREVIOUS_DOMAIN" ] && [ "$(get_var FRONTEND_URL)" = "https://$PREVIOUS_DOMAIN" ]; }; then
+    # Vide, ou laissée par un ancien mode HTTPS : URL locale par défaut
     # Le navigateur omet le port 80 dans l'en-tête Origin : l'URL doit faire de même (CORS)
     port="$(get_var HTTP_PORT)"
     if [ -z "$port" ] || [ "$port" = "80" ]; then set_var FRONTEND_URL "http://localhost"; else set_var FRONTEND_URL "http://localhost:$port"; fi
@@ -235,7 +239,9 @@ if [ -n "$DOMAIN" ]; then
     fi
     sleep 3
   done
-  if $https_ok; then
+  if $https_ok && [ "$DOMAIN" = "localhost" ]; then
+    ok "HTTPS opérationnel (certificat local auto-signé de test pour localhost)"
+  elif $https_ok; then
     ok "HTTPS opérationnel : certificat valide pour $DOMAIN"
   else
     warn "HTTPS pas encore opérationnel pour $DOMAIN. Vérifiez que le DNS pointe vers ce serveur et que"
