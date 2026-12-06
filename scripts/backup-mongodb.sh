@@ -1,61 +1,26 @@
-#!/bin/bash
-# Script de backup automatique MongoDB pour FinancePilot
-# Usage: ./scripts/backup-mongodb.sh
-# Cron: 0 2 * * * /path/to/backup-mongodb.sh
+#!/usr/bin/env bash
+# Sauvegarde immédiate de la base FinancePilot.
+# Usage : ./scripts/backup-mongodb.sh   (depuis la racine du projet)
+#
+# Les sauvegardes QUOTIDIENNES sont automatiques (service « backup » de docker-compose) :
+# ce script sert aux sauvegardes ponctuelles (avant déploiement, avant restauration…).
+# Même implémentation que le service : scripts/mongo-backup.sh, format .archive.gz.
+set -euo pipefail
 
-set -e
+ENV_FILE="${ENV_FILE:-.env.docker}"
+BACKUP_DIR="./backups"
 
-BACKUP_DIR="${BACKUP_DIR:-./backups}"
-DB_NAME="financepilot"
-DATE=$(date +%Y%m%d_%H%M%S)
-BACKUP_PATH="$BACKUP_DIR/$DB_NAME-$DATE"
-
-echo "📦 Backup MongoDB - FinancePilot"
-echo "================================"
-
-# Créer le dossier de backup s'il n'existe pas
+[ -f docker-compose.yml ] || { echo "❌ Lancez ce script depuis la racine du projet" >&2; exit 1; }
 mkdir -p "$BACKUP_DIR"
 
-echo "🗄️  Base de données: $DB_NAME"
-echo "📁 Destination: $BACKUP_PATH"
-
-# Vérifier si MongoDB tourne dans Docker
-if docker ps | grep -q financepilot-mongodb; then
-    echo "🐳 Backup depuis Docker container"
-    # Authentification avec le compte root défini dans le container (jamais affiché côté hôte)
-    docker exec financepilot-mongodb sh -c 'exec mongodump -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin "$@"' _ \
-        --db "$DB_NAME" \
-        --out "/tmp/backup-$DATE" \
-        --gzip
-
-    # Copier le backup depuis le container
-    docker cp "financepilot-mongodb:/tmp/backup-$DATE/$DB_NAME" "$BACKUP_PATH"
-    docker exec financepilot-mongodb rm -rf "/tmp/backup-$DATE"
+if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx financepilot-mongodb; then
+  # Déploiement Docker : conteneur éphémère basé sur le service « backup »
+  [ -f "$ENV_FILE" ] || { echo "❌ $ENV_FILE introuvable (identifiants MongoDB)" >&2; exit 1; }
+  docker compose --env-file "$ENV_FILE" run --rm --no-deps -T backup once
 else
-    echo "💻 Backup depuis installation locale"
-    mongodump \
-        --db "$DB_NAME" \
-        --out "$BACKUP_PATH" \
-        --gzip
+  # Installation locale (développement) : mongodump directement sur l'hôte
+  command -v mongodump >/dev/null || { echo "❌ MongoDB n'est ni dans Docker ni accessible localement (mongodump absent)" >&2; exit 1; }
+  FILE="$BACKUP_DIR/financepilot-$(date +%Y%m%d_%H%M%S).archive.gz"
+  (umask 077 && mongodump --uri "${MONGODB_URI:-mongodb://localhost:27017/financepilot}" --archive="$FILE" --gzip --quiet)
+  echo "✅ Sauvegarde créée : $FILE"
 fi
-
-# Compresser le backup
-echo "🗜️  Compression du backup"
-tar -czf "$BACKUP_PATH.tar.gz" -C "$BACKUP_DIR" "$(basename $BACKUP_PATH)"
-rm -rf "$BACKUP_PATH"
-
-# Calculer la taille
-SIZE=$(du -h "$BACKUP_PATH.tar.gz" | cut -f1)
-echo "✅ Backup créé: $BACKUP_PATH.tar.gz ($SIZE)"
-
-# Nettoyage des backups de plus de 30 jours
-echo "🧹 Nettoyage des anciens backups (>30 jours)"
-find "$BACKUP_DIR" -name "$DB_NAME-*.tar.gz" -mtime +30 -delete
-
-# Afficher les backups restants
-echo ""
-echo "📋 Backups disponibles:"
-ls -lh "$BACKUP_DIR"/$DB_NAME-*.tar.gz 2>/dev/null | tail -5 || echo "Aucun backup trouvé"
-
-echo ""
-echo "✅ Backup terminé avec succès"

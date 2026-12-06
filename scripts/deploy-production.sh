@@ -121,12 +121,43 @@ if ! is_strong_secret "$JWT_SECRET" || ! is_strong_secret "$JWT_REFRESH_SECRET" 
   ok "Secrets JWT (re)générés — les utilisateurs devront se reconnecter"
 fi
 
-# URL publique : surcharge possible par variable d'environnement au lancement
-if [ -n "${FRONTEND_URL:-}" ]; then
-  set_var FRONTEND_URL "$FRONTEND_URL"
-elif [ -z "$(get_var FRONTEND_URL)" ]; then
-  set_var FRONTEND_URL "http://localhost"
+# Domaine : surcharge possible au lancement (DOMAIN=finance.exemple.fr ./scripts/deploy-production.sh)
+PREVIOUS_DOMAIN="$(get_var DOMAIN)"
+[ -n "${DOMAIN+x}" ] && set_var DOMAIN "$DOMAIN"
+DOMAIN="$(get_var DOMAIN)"
+[ -z "$DOMAIN" ] || [[ "$DOMAIN" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || die "DOMAIN invalide : « $DOMAIN » (nom de domaine seul, sans https:// ni chemin)"
+
+if [ -n "$DOMAIN" ]; then
+  # HTTPS automatique : Caddy en façade (ports 80/443, certificat Let's Encrypt),
+  # nginx accessible uniquement en local, deux proxys de confiance devant le backend.
+  set_var FRONTEND_URL "https://$DOMAIN"
+  set_var HTTP_BIND "127.0.0.1"
+  [ "$(get_var HTTP_PORT)" = "80" ] || [ -z "$(get_var HTTP_PORT)" ] && set_var HTTP_PORT "8080"
+  set_var TRUST_PROXY "2"
+  export COMPOSE_PROFILES="https"
+  ok "HTTPS automatique activé pour $DOMAIN (Caddy + Let's Encrypt)"
+else
+  # HTTP simple (local, ou TLS géré par une infrastructure externe)
+  # Retour depuis le mode HTTPS : le port 8080 réglé automatiquement redevient 80
+  [ -n "$PREVIOUS_DOMAIN" ] && [ "$(get_var HTTP_PORT)" = "8080" ] && set_var HTTP_PORT "80"
+  set_var HTTP_BIND "0.0.0.0"
+  set_var TRUST_PROXY "1"
+  # URL publique : surcharge possible au lancement (FRONTEND_URL=… ./scripts/deploy-production.sh)
+  if [ -n "${FRONTEND_URL:-}" ]; then
+    set_var FRONTEND_URL "$FRONTEND_URL"
+  elif [ -z "$(get_var FRONTEND_URL)" ] || { [ -n "$PREVIOUS_DOMAIN" ] && [ "$(get_var FRONTEND_URL)" = "https://$PREVIOUS_DOMAIN" ]; }; then
+    # Vide, ou laissée par un ancien mode HTTPS : URL locale par défaut
+    # Le navigateur omet le port 80 dans l'en-tête Origin : l'URL doit faire de même (CORS)
+    port="$(get_var HTTP_PORT)"
+    if [ -z "$port" ] || [ "$port" = "80" ]; then set_var FRONTEND_URL "http://localhost"; else set_var FRONTEND_URL "http://localhost:$port"; fi
+  fi
+  info "HTTPS non configuré (pour l'activer : DOMAIN=votre-domaine.fr ./scripts/deploy-production.sh)"
 fi
+
+# Sauvegardes : dossier de l'hôte, fichiers créés avec l'utilisateur courant
+mkdir -p backups
+set_var BACKUP_UID "$(id -u)"
+set_var BACKUP_GID "$(id -g)"
 
 COMPOSE=(docker compose --env-file "$ENV_FILE")
 "${COMPOSE[@]}" config -q || die "Configuration Docker Compose invalide"
@@ -150,7 +181,7 @@ if $HAS_DATA; then
     die "La sauvegarde a échoué : déploiement interrompu (aucune modification effectuée)"
   fi
   rm -f "$BACKUP_LOG"
-  ok "Sauvegarde créée : $(ls -t "${BACKUP_DIR:-./backups}"/financepilot-*.tar.gz | head -n1)"
+  ok "Sauvegarde créée : $(ls -t ./backups/financepilot-*.archive.gz | head -n1)"
 else
   info "Installation neuve : pas de sauvegarde nécessaire"
 fi
@@ -161,9 +192,16 @@ fi
 info "Build des images…"
 "${COMPOSE[@]}" build --pull
 
+# Passage HTTPS → HTTP : arrêt de Caddy (service de profil, ignoré par --remove-orphans)
+if [ -z "$DOMAIN" ] && docker ps -a --format '{{.Names}}' | grep -qx financepilot-caddy; then
+  "${COMPOSE[@]}" --profile https rm -sf caddy >/dev/null
+  info "Caddy arrêté (HTTPS désactivé)"
+fi
+
 info "Démarrage des services (attente des healthchecks, migrations automatiques incluses)…"
 if ! "${COMPOSE[@]}" up -d --remove-orphans --wait --wait-timeout 300; then
-  "${COMPOSE[@]}" logs --tail 50 backend
+  "${COMPOSE[@]}" ps
+  "${COMPOSE[@]}" logs --tail 30 backend backup
   die "Les services n'ont pas démarré correctement (logs ci-dessus)"
 fi
 
@@ -181,14 +219,44 @@ fi
 # 5. Vérification de bout en bout
 # ----------------------------------------------------------------------------
 HTTP_PORT="$(get_var HTTP_PORT)"
-BASE_URL="http://localhost:${HTTP_PORT:-80}"
-curl -fsS "$BASE_URL/health" >/dev/null || die "Frontend injoignable sur $BASE_URL"
+LOCAL_URL="http://127.0.0.1:${HTTP_PORT:-80}"
+curl -fsS "$LOCAL_URL/health" >/dev/null || die "Frontend injoignable sur $LOCAL_URL"
 # 401 attendu sans authentification : prouve que nginx → backend → MongoDB répond
-code="$(curl -s -o /dev/null -w "%{http_code}" "$BASE_URL/api/auth/me")"
+code="$(curl -s -o /dev/null -w "%{http_code}" "$LOCAL_URL/api/auth/me")"
 [ "$code" = "401" ] || { "${COMPOSE[@]}" logs --tail 50 backend; die "API : réponse HTTP $code inattendue"; }
+ok "Application et API opérationnelles"
+
+PUBLIC_URL="$(get_var FRONTEND_URL)"
+if [ -n "$DOMAIN" ]; then
+  # Test HTTPS local (sans dépendre du DNS) : Caddy → certificat → nginx → API.
+  # L'émission du certificat Let's Encrypt peut prendre quelques dizaines de secondes.
+  CURL_TLS=(--resolve "$DOMAIN:443:127.0.0.1")
+  [ "$DOMAIN" = "localhost" ] && CURL_TLS=(-k) # certificat local auto-signé (tests)
+  https_ok=false
+  for _ in $(seq 1 30); do
+    if [ "$(curl -s -o /dev/null -w "%{http_code}" "${CURL_TLS[@]}" "https://$DOMAIN/api/auth/me")" = "401" ]; then
+      https_ok=true; break
+    fi
+    sleep 3
+  done
+  if $https_ok && [ "$DOMAIN" = "localhost" ]; then
+    ok "HTTPS opérationnel (certificat local auto-signé de test pour localhost)"
+  elif $https_ok; then
+    ok "HTTPS opérationnel : certificat valide pour $DOMAIN"
+  else
+    warn "HTTPS pas encore opérationnel pour $DOMAIN. Vérifiez que le DNS pointe vers ce serveur et que"
+    warn "les ports 80 et 443 sont ouverts ; Caddy réessaie automatiquement (docker compose logs caddy)."
+  fi
+fi
+
+# Sauvegardes automatiques : état du service
+LAST_BACKUP="$(ls -t ./backups/financepilot-*.archive.gz 2>/dev/null | head -n1 || true)"
+BACKUP_TIME_CFG="$(get_var BACKUP_TIME)"
+BACKUP_RETENTION_CFG="$(get_var BACKUP_RETENTION_DAYS)"
+ok "Sauvegardes quotidiennes à ${BACKUP_TIME_CFG:-03:00} (service backup), dernière : ${LAST_BACKUP:-aucune}"
 
 echo ""
-ok "Déploiement réussi : $BASE_URL"
+ok "Déploiement réussi : $PUBLIC_URL"
 echo "   Logs        : docker compose logs -f"
-echo "   Sauvegarde  : ./scripts/backup-mongodb.sh"
-echo "   ⚠️  Conservez une copie de $ENV_FILE hors du serveur (ENCRYPTION_KEY)."
+echo "   Sauvegardes : ./backups (quotidiennes, rétention ${BACKUP_RETENTION_CFG:-30} j) ; manuelle : ./scripts/backup-mongodb.sh"
+echo "   ⚠️  Conservez une copie de $ENV_FILE hors du serveur (ENCRYPTION_KEY) et copiez ./backups ailleurs."

@@ -1,4 +1,4 @@
-require('dotenv').config();
+require('dotenv').config({ quiet: true }); // quiet : pas de message dotenv dans les logs
 const mongoose = require('mongoose');
 const logger = require('./config/logger');
 const { validateEnv } = require('./config/env');

@@ -1,0 +1,18 @@
+# Reverse proxy HTTPS de FinancePilot (service « caddy », profil « https »).
+# Caddy obtient et renouvelle automatiquement le certificat Let's Encrypt de DOMAIN
+# (le nom doit pointer vers ce serveur, ports 80 et 443 ouverts) et redirige HTTP → HTTPS.
+# Avec DOMAIN=localhost, un certificat local auto-signé est utilisé (tests).
+
+{$DOMAIN} {
+	encode zstd gzip
+
+	header {
+		# HSTS : le navigateur n'utilisera plus que HTTPS pour ce domaine (1 an)
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		# Ne pas divulguer le logiciel serveur
+		-Server
+	}
+
+	# Transmet X-Forwarded-For / X-Forwarded-Proto à nginx, puis au backend
+	reverse_proxy frontend:80
+}

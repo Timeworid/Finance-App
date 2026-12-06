@@ -4,14 +4,14 @@ Application de pilotage financier personnel : transactions, budgets, enveloppes 
 
 | Couche | Technologies |
 |---|---|
-| Backend | Node.js 22, Express 5, MongoDB (Mongoose 9) |
+| Backend | Node.js 26 LTS (≥ 22 supporté), Express 5, MongoDB 8 (Mongoose 9) |
 | Frontend | React 19, Vite 8, Tailwind CSS 3, Recharts |
 | Sécurité | JWT (access 15 min en mémoire + refresh 7 j en cookie httpOnly avec rotation), AES-256-GCM, bcrypt, helmet, rate limiting |
 | Qualité | Tests backend (`node:test` + supertest + MongoDB en mémoire), tests frontend (Vitest + Testing Library), ESLint, CI GitHub Actions |
 
 ## Démarrage rapide (développement)
 
-Prérequis : Node.js ≥ 20 et MongoDB en local.
+Prérequis : Node.js ≥ 22 (26 LTS recommandé) et MongoDB en local.
 
 ```bash
 npm run install:all                    # dépendances racine, backend et frontend
@@ -27,8 +27,11 @@ Le frontend appelle l'API en relatif (`/api`) : le proxy Vite la relaie au backe
 ## Déploiement Docker
 
 ```bash
-./scripts/deploy-production.sh         # tout est automatique : secrets, sauvegarde, build, migrations, vérification
+./scripts/deploy-production.sh                          # HTTP
+DOMAIN=finance.exemple.fr ./scripts/deploy-production.sh # HTTPS automatique (Let's Encrypt)
 ```
+
+Tout est automatique : secrets, sauvegarde avant mise à jour, build, migrations, HTTPS (certificat obtenu et renouvelé par Caddy), sauvegardes quotidiennes (service `backup`, rétention 30 jours) et vérification finale.
 
 Le script crée `.env.docker` avec des secrets forts à la première installation. Il sauvegarde la base avant chaque mise à jour et ne modifie jamais `ENCRYPTION_KEY`. **Conservez une copie de `.env.docker` hors du serveur.**
 
@@ -44,7 +47,7 @@ Seul nginx est exposé (port `HTTP_PORT`, 80 par défaut). MongoDB et l'API rest
 | `cd backend && npm run lint` / `cd frontend && npm run lint` | ESLint |
 | `cd frontend && npm run build` | Build de production dans `frontend/dist` |
 | `cd backend && npm run migrate:reencrypt -- --dry-run` | Diagnostic : données restées en clair (la migration s'exécute déjà automatiquement au démarrage) |
-| `./scripts/backup-mongodb.sh` / `./scripts/restore-mongodb.sh` | Sauvegarde / restauration |
+| `./scripts/backup-mongodb.sh` / `./scripts/restore-mongodb.sh <fichier>` | Sauvegarde immédiate / restauration (les sauvegardes quotidiennes sont automatiques) |
 | `./scripts/health-check.sh` | État des services |
 
 ## Structure

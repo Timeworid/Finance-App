@@ -1,6 +1,6 @@
 # Dockerfile du backend FinancePilot
-# Node 22 LTS (Node 18 n'est plus maintenu depuis avril 2025)
-FROM node:22-alpine AS builder
+# Node 26 (LTS active depuis octobre 2026)
+FROM node:26-alpine AS builder
 
 # bcrypt 6 fournit des binaires précompilés musl (x64/arm64) : aucun outil de compilation requis
 WORKDIR /app
@@ -13,7 +13,7 @@ COPY backend/ ./
 RUN mkdir -p logs
 
 # --- Image de production ---
-FROM node:22-alpine
+FROM node:26-alpine
 
 LABEL description="Backend API for FinancePilot - Secure Personal Finance Management"
 

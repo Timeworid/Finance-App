@@ -45,14 +45,25 @@ navigateur ──HTTP_PORT──▶ nginx (frontend) ──/api──▶ backend
 | `FORCE_HTTPS` | `true` si un proxy TLS en amont transmet `X-Forwarded-Proto: https` |
 | `COOKIE_SECURE` | `true` par défaut ; `false` seulement pour un accès HTTP sans TLS via une IP ou un domaine |
 
-## 2. HTTPS
+## 2. HTTPS automatique
 
-Placez un reverse proxy TLS devant nginx (Caddy, Traefik, Cloudflare Tunnel…) ou ajoutez un bloc `listen 443 ssl` dans `nginx.conf`. Ensuite :
+```bash
+DOMAIN=finance.exemple.fr ./scripts/deploy-production.sh
+```
 
-- mettez `FORCE_HTTPS=true` ;
-- mettez `FRONTEND_URL=https://…` ;
-- ajoutez l'en-tête HSTS (exemple commenté en bas de `nginx.conf`) ;
-- si un proxy supplémentaire se trouve devant nginx, augmentez `TRUST_PROXY` dans `docker-compose.yml` (nombre de proxys de confiance).
+Prérequis : le nom de domaine pointe vers le serveur (enregistrement DNS A/AAAA) et les ports **80 et 443** sont ouverts.
+
+Le script active alors le service **Caddy** (profil `https`), qui :
+- obtient le certificat **Let's Encrypt** et le **renouvelle automatiquement** ;
+- redirige HTTP → HTTPS et ajoute l'en-tête **HSTS** ; il sert aussi HTTP/2 et HTTP/3 ;
+- relaie vers nginx, qui n'écoute plus que sur `127.0.0.1:8080`.
+
+Le reste est réglé automatiquement :
+- `FRONTEND_URL=https://DOMAIN` (contrôle CORS) ;
+- `TRUST_PROXY=2` (Caddy puis nginx), pour que le backend voie l'IP réelle des clients ;
+- vérification HTTPS en fin de déploiement.
+
+Le domaine est mémorisé dans `.env.docker` : les déploiements suivants n'ont pas besoin de le repréciser. Pour revenir en HTTP simple : `DOMAIN= ./scripts/deploy-production.sh` (Caddy est arrêté, le port 80 est rétabli). Les certificats sont conservés dans le volume `caddy_data`.
 
 ## 3. Mise à jour depuis une version antérieure (avant novembre 2026)
 
@@ -66,14 +77,25 @@ Relancez simplement `./scripts/deploy-production.sh` : tout est automatique.
 
 Pour diagnostiquer manuellement : `docker compose exec backend node scripts/reencrypt-plaintext.js --dry-run`.
 
-## 4. Sauvegardes
+## 4. Sauvegardes (automatiques)
+
+Le service **`backup`** (démarré avec le reste de l'application) sauvegarde la base :
+- **tous les jours** à `BACKUP_TIME` (défaut `03:00`, fuseau `TZ`, défaut `Europe/Paris`) ;
+- **au démarrage**, si la dernière sauvegarde réussie a plus de 24 h (serveur éteint, première installation) ;
+- **avant chaque déploiement**, via le script de déploiement.
+
+Fonctionnement :
+- les archives `./backups/financepilot-AAAAMMJJ_HHMMSS.archive.gz` sont écrites de façon atomique, en permissions 600 ;
+- celles de plus de `BACKUP_RETENTION_DAYS` jours (défaut 30) sont supprimées ;
+- en cas d'échec, 4 nouvelles tentatives sont faites à 15 min d'intervalle ;
+- le service passe **unhealthy** si aucune sauvegarde n'a réussi depuis 26 h (`docker compose ps`).
 
 ```bash
-./scripts/backup-mongodb.sh                      # archive dans ./backups
-./scripts/restore-mongodb.sh backups/<fichier>   # restauration (écrase la base)
+./scripts/backup-mongodb.sh                                  # sauvegarde immédiate
+./scripts/restore-mongodb.sh backups/<fichier>.archive.gz    # restauration (sauvegarde de sécurité avant)
 ```
 
-Planifiez la sauvegarde (cron) et stockez les archives **hors du serveur**, avec `ENCRYPTION_KEY` conservée séparément. Une sauvegarde sans la clé est inutilisable.
+> ⚠️ Copiez régulièrement `./backups` **hors du serveur** (rsync, stockage objet…), avec `.env.docker` conservé séparément : une sauvegarde sans `ENCRYPTION_KEY` est inutilisable.
 
 ## 5. Supervision
 
